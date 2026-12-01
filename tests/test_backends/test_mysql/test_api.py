@@ -266,7 +266,7 @@ class TestMongoAPI(unittest.TestCase):
         """
         threads = backend.get_threads(
             user_id="",
-            params={"commentable_ids": ["id_2"], "course_id": "course_id"},
+            params={"commentable_ids": ["id_2"], "course_id": "course123"},
             serializer=ThreadSerializer,
             thread_ids=[self.thread_1.id, self.thread_2.id, self.thread_3.id],  # type: ignore[attr-defined]
         )

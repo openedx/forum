@@ -12,6 +12,7 @@ from forum.backends.mysql.models import (
     Comment,
     CommentThread,
     CourseStat,
+    EditHistory,
     ModerationAuditLog,
 )
 from forum.constants import RETIRED_BODY
@@ -398,3 +399,57 @@ def test_retire_all_content_scrubs_moderation_audit_log() -> None:
     other_log.refresh_from_db()
     assert other_log.body == "Guaranteed returns"
     assert other_log.reasoning == "Investment scheme language"
+
+
+@pytest.mark.django_db
+def test_retire_all_content_scrubs_edit_history() -> None:
+    """Retiring a user removes earlier versions of their posts from edit history."""
+    author = User.objects.create(username="retiring-author")
+    other_author = User.objects.create(username="other-author")
+    moderator = User.objects.create(username="moderator")
+    thread = CommentThread.objects.create(
+        author=author,
+        course_id="course123",
+        title="My thread",
+        body="Edited thread body",
+        thread_type="discussion",
+        context="course",
+    )
+    comment = Comment.objects.create(
+        author=author,
+        course_id="course123",
+        body="Edited comment body",
+        comment_thread=thread,
+    )
+    other_thread = CommentThread.objects.create(
+        author=other_author,
+        course_id="course123",
+        title="Other thread",
+        body="Other body",
+        thread_type="discussion",
+        context="course",
+    )
+    thread_edit = EditHistory.objects.create(
+        original_body="My phone number is 555-0100",
+        editor=moderator,
+        content=thread,
+    )
+    comment_edit = EditHistory.objects.create(
+        original_body="Email me at me@example.com",
+        editor=author,
+        content=comment,
+    )
+    other_edit = EditHistory.objects.create(
+        original_body="Someone else's text",
+        editor=author,
+        content=other_thread,
+    )
+
+    backend.retire_all_content(str(author.pk), "retired_user_5678")
+
+    thread_edit.refresh_from_db()
+    comment_edit.refresh_from_db()
+    other_edit.refresh_from_db()
+    assert thread_edit.original_body == RETIRED_BODY
+    assert comment_edit.original_body == RETIRED_BODY
+    assert other_edit.original_body == "Someone else's text"

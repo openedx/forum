@@ -13,7 +13,7 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.12"]
-        toxenv: [py, quality, docs, django42, django52, e2e, package]
+        toxenv: [py, quality, docs, django42, django52, e2e, package, pii_check]
 
     steps:
       - name: Checkout repository

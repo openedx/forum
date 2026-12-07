@@ -7,7 +7,14 @@ import pytest
 from django.contrib.auth import get_user_model
 
 from forum.backends.mysql.api import MySQLBackend as backend
-from forum.backends.mysql.models import AbuseFlagger, Comment, CommentThread, CourseStat
+from forum.backends.mysql.models import (
+    AbuseFlagger,
+    Comment,
+    CommentThread,
+    CourseStat,
+    ModerationAuditLog,
+)
+from forum.constants import RETIRED_BODY
 from forum.serializers.thread import ThreadSerializer
 
 User = get_user_model()
@@ -354,3 +361,40 @@ def test_is_spam_is_only_written_when_passed() -> None:
     comment.refresh_from_db()
     assert thread.is_spam is True
     assert comment.is_spam is True
+
+
+@pytest.mark.django_db
+def test_retire_all_content_scrubs_moderation_audit_log() -> None:
+    """Retiring a user removes their text from the moderation audit log."""
+    author = User.objects.create(username="retiring-spammer")
+    other_author = User.objects.create(username="other-spammer")
+    retired_log = ModerationAuditLog.objects.create(
+        body="Buy followers now",
+        classifier_output={"metadata": {"title": "Followers", "body": "Buy..."}},
+        reasoning="The post says 'Buy followers now'",
+        classification="spam_or_scam",
+        actions_taken=["flagged", "soft_deleted"],
+        confidence_score=0.9,
+        original_author=author,
+    )
+    other_log = ModerationAuditLog.objects.create(
+        body="Guaranteed returns",
+        classifier_output={"classification": "spam"},
+        reasoning="Investment scheme language",
+        classification="spam",
+        original_author=other_author,
+    )
+
+    backend.retire_all_content(str(author.pk), "retired_user_1234")
+
+    retired_log.refresh_from_db()
+    assert retired_log.body == RETIRED_BODY
+    assert retired_log.reasoning == RETIRED_BODY
+    assert retired_log.classifier_output == {}
+    assert retired_log.classification == "spam_or_scam"
+    assert retired_log.actions_taken == ["flagged", "soft_deleted"]
+    assert retired_log.confidence_score == 0.9
+
+    other_log.refresh_from_db()
+    assert other_log.body == "Guaranteed returns"
+    assert other_log.reasoning == "Investment scheme language"

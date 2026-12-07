@@ -17,7 +17,13 @@ from forum.utils import validate_upvote_or_downvote
 
 
 class ForumUser(models.Model):
-    """Forum user model."""
+    """
+    Forum user model.
+
+    .. pii: Forum profile links and username data.
+    .. pii_types: username
+    .. pii_retirement: local_api
+    """
 
     class Meta:
         app_label = "forum"
@@ -55,7 +61,11 @@ class ForumUser(models.Model):
 
 
 class CourseStat(models.Model):
-    """Course stats model."""
+    """
+    Course stats model.
+
+    .. no_pii:
+    """
 
     course_id: models.CharField[str, str] = models.CharField(max_length=255)
     active_flags: models.IntegerField[int, int] = models.IntegerField(default=0)
@@ -220,7 +230,13 @@ class Content(models.Model):
 
 
 class CommentThread(Content):
-    """Comment thread model."""
+    """
+    Comment thread model.
+
+    .. pii: Forum thread content may include user-generated text and usernames.
+    .. pii_types: username, biography
+    .. pii_retirement: local_api
+    """
 
     index_name = "comment_threads"
 
@@ -365,7 +381,13 @@ class CommentThread(Content):
 
 
 class Comment(Content):
-    """Comment model class"""
+    """
+    Comment model class
+
+    .. pii: Forum comments may contain user-generated content and usernames.
+    .. pii_types: username, biography
+    .. pii_retirement: local_api
+    """
 
     index_name = "comments"
 
@@ -554,7 +576,13 @@ class Comment(Content):
 
 
 class EditHistory(models.Model):
-    """Edit history model class"""
+    """
+    Edit history model class
+
+    .. pii: Forum edit history stores user-generated text and author identifiers.
+    .. pii_types: username, biography
+    .. pii_retirement: local_api
+    """
 
     DISCUSSION_MODERATION_EDIT_REASON_CODES = [
         ("grammar-spelling", _("Has grammar / spelling issues")),
@@ -598,7 +626,11 @@ class EditHistory(models.Model):
 
 
 class AbuseFlagger(models.Model):
-    """Abuse flagger model class"""
+    """
+    Abuse flagger model class
+
+    .. no_pii:
+    """
 
     content_type: models.ForeignKey[ContentType] = models.ForeignKey(
         ContentType, on_delete=models.CASCADE
@@ -624,7 +656,11 @@ class AbuseFlagger(models.Model):
 
 
 class HistoricalAbuseFlagger(models.Model):
-    """Historical abuse flagger model class"""
+    """
+    Historical abuse flagger model class
+
+    .. no_pii:
+    """
 
     content_type: models.ForeignKey[ContentType] = models.ForeignKey(
         ContentType, on_delete=models.CASCADE
@@ -650,7 +686,11 @@ class HistoricalAbuseFlagger(models.Model):
 
 
 class ReadState(models.Model):
-    """Read state model."""
+    """
+    Read state model.
+
+    .. no_pii:
+    """
 
     course_id: models.CharField[str, str] = models.CharField(max_length=255)
     user: models.ForeignKey[User, User] = models.ForeignKey(
@@ -680,7 +720,11 @@ class ReadState(models.Model):
 
 
 class LastReadTime(models.Model):
-    """Last read time model."""
+    """
+    Last read time model.
+
+    .. no_pii:
+    """
 
     read_state: models.ForeignKey[ReadState] = models.ForeignKey(
         ReadState, related_name="last_read_times", on_delete=models.CASCADE
@@ -700,7 +744,11 @@ class LastReadTime(models.Model):
 
 
 class UserVote(models.Model):
-    """User votes model class"""
+    """
+    User votes model class
+
+    .. no_pii:
+    """
 
     user: models.ForeignKey[User, User] = models.ForeignKey(
         User, on_delete=models.CASCADE
@@ -727,7 +775,11 @@ class UserVote(models.Model):
 
 
 class Subscription(models.Model):
-    """Subscription model class"""
+    """
+    Subscription model class
+
+    .. no_pii:
+    """
 
     subscriber: models.ForeignKey[User, User] = models.ForeignKey(
         User, on_delete=models.CASCADE
@@ -773,7 +825,11 @@ class Subscription(models.Model):
 
 
 class MongoContent(models.Model):
-    """MongoContent model class."""
+    """
+    MongoContent model class.
+
+    .. no_pii:
+    """
 
     content_type: models.ForeignKey[ContentType] = models.ForeignKey(
         ContentType, on_delete=models.CASCADE, null=True
@@ -789,7 +845,13 @@ class MongoContent(models.Model):
 
 
 class ModerationAuditLog(models.Model):
-    """Audit log for AI moderation decisions on spam content."""
+    """
+    Audit log for AI moderation decisions on spam content.
+
+    .. pii: The moderated post's text, in body, reasoning and classifier_output.
+    .. pii_types: biography
+    .. pii_retirement: local_api
+    """
 
     # Available actions that can be taken on spam content
     ACTION_CHOICES = [

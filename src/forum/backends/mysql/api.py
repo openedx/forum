@@ -37,6 +37,7 @@ from forum.backends.mysql.models import (
     ForumUser,
     HistoricalAbuseFlagger,
     LastReadTime,
+    ModerationAuditLog,
     ReadState,
     Subscription,
     UserVote,
@@ -1313,6 +1314,20 @@ class MySQLBackend(AbstractBackend):
             comment_thread.retired_username = username
             comment_thread.author_username = username
             comment_thread.save()
+
+        for model, contents in ((Comment, comments), (CommentThread, comment_threads)):
+            EditHistory.objects.filter(
+                content_type=ContentType.objects.get_for_model(model),
+                content_object_id__in=contents.values("pk"),
+            ).update(original_body=RETIRED_BODY)
+
+        # The audit log keeps the moderation decision but not the author's
+        # text: classifier_output and reasoning can quote the post.
+        ModerationAuditLog.objects.filter(original_author__pk=user_id).update(
+            body=RETIRED_BODY,
+            reasoning=RETIRED_BODY,
+            classifier_output={},
+        )
 
     @staticmethod
     def find_or_create_read_state(user_id: str, thread_id: str) -> dict[str, Any]:

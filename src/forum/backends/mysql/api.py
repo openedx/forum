@@ -699,6 +699,20 @@ class MySQLBackend(AbstractBackend):
             pk__in=mysql_comment_thread_ids, context=context
         )
 
+        # Course filtering. The ids can come from a search index, so the course
+        # is checked against the database rather than trusted from the caller.
+        # Course keys are compared in Python as well, because the column's
+        # collation may compare case-insensitively.
+        if course_id:
+            same_course = [
+                pk
+                for pk, thread_course_id in base_query.filter(
+                    course_id=course_id
+                ).values_list("pk", "course_id")
+                if thread_course_id == course_id
+            ]
+            base_query = base_query.filter(pk__in=same_course)
+
         # Group filtering
         if group_ids:
             base_query = base_query.filter(

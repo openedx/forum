@@ -581,12 +581,16 @@ class TestGetDeletedContents:
             user_id=AUTHOR, course_id="course-v1:edX+Other+1", deleted_threads=5
         )
 
-        stats = api.get_user_course_stats(COURSE_ID, sort_key="deleted")["user_stats"]
+        def get_deleted_counts(sort_key: str) -> list[tuple[str, int]]:
+            stats = api.get_user_course_stats(COURSE_ID, sort_key=sort_key)
+            return [
+                (stat["username"], stat["deleted_threads"])
+                for stat in stats["user_stats"]
+            ]
 
-        assert [(stat["username"], stat["deleted_threads"]) for stat in stats] == [
-            ("learner", 1),
-            ("author", 0),
-        ]
+        assert get_deleted_counts("deleted") == [("learner", 1), ("author", 0)]
+        # By default, the learners with the most active content are first.
+        assert get_deleted_counts("") == [("author", 0), ("learner", 1)]
 
 
 class TestToggle:

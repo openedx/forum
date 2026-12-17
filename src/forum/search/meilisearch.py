@@ -123,7 +123,9 @@ class MeilisearchIndexBackend(base.BaseIndexSearchBackend, MeilisearchClientMixi
         self.initialize_indices()
         for Model in MODEL_INDICES:
             meilisearch_index = self.get_index(Model.index_name)
-            paginator = Paginator(Model.objects.all(), per_page=batch_size)
+            paginator = Paginator(
+                Model.objects.filter(is_deleted=False), per_page=batch_size
+            )
             for page_number in paginator.page_range:
                 page = paginator.get_page(page_number)
                 documents = []

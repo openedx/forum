@@ -45,7 +45,7 @@ class AbstractBackend:
         user_id: str,
         vote_type: str = "",
         is_deleted: bool = False,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> bool:
         """Update vote for a content."""
         raise NotImplementedError
@@ -168,7 +168,7 @@ class AbstractBackend:
         raise NotImplementedError
 
     @staticmethod
-    def validate_object(model: str, obj_id: str) -> Any:
+    def validate_object(model: str, obj_id: str, include_deleted: bool = False) -> Any:
         """Validate object."""
         raise NotImplementedError
 
@@ -297,12 +297,16 @@ class AbstractBackend:
         raise NotImplementedError
 
     @staticmethod
-    def get_comment(comment_id: str) -> dict[str, Any] | None:
+    def get_comment(
+        comment_id: str, include_deleted: bool = False
+    ) -> dict[str, Any] | None:
         """Get comment."""
         raise NotImplementedError
 
     @staticmethod
-    def get_thread(thread_id: str) -> dict[str, Any] | None:
+    def get_thread(
+        thread_id: str, include_deleted: bool = False
+    ) -> dict[str, Any] | None:
         """Get thread."""
         raise NotImplementedError
 
@@ -478,7 +482,9 @@ class AbstractBackend:
         raise NotImplementedError
 
     @staticmethod
-    def get_user_post_counts(user_id: str, course_id: str) -> dict[str, int]:
+    def get_user_post_counts(
+        user_id: str, course_id: str, is_deleted: bool = False
+    ) -> dict[str, int]:
         """Return thread_count and comment_count for user in course."""
         raise NotImplementedError
 
@@ -495,4 +501,50 @@ class AbstractBackend:
     @classmethod
     def unflag_content_as_spam(cls, content_type: str, content_id: str) -> int:
         """Remove the spam flag from content. Returns the number of records modified."""
+        raise NotImplementedError
+
+    @classmethod
+    def soft_delete_thread(
+        cls, thread_id: str, deleted_by: Optional[str] = None
+    ) -> None:
+        """Hide a thread, and all the comments in it, without removing them."""
+        raise NotImplementedError
+
+    @classmethod
+    def soft_delete_comment(
+        cls, comment_id: str, deleted_by: Optional[str] = None
+    ) -> None:
+        """Hide a comment, and the replies to it, without removing them."""
+        raise NotImplementedError
+
+    @classmethod
+    def soft_delete_user_posts(
+        cls, user_id: str, course_id: str, deleted_by: Optional[str] = None
+    ) -> dict[str, int]:
+        """Soft delete all threads and comments by user in course."""
+        raise NotImplementedError
+
+    @classmethod
+    def restore_thread(cls, thread_id: str) -> bool:
+        """Restore a soft-deleted thread."""
+        raise NotImplementedError
+
+    @classmethod
+    def restore_comment(cls, comment_id: str) -> bool:
+        """Restore a soft-deleted comment."""
+        raise NotImplementedError
+
+    @classmethod
+    def restore_user_posts(cls, user_id: str, course_id: str) -> dict[str, int]:
+        """Restore all soft-deleted threads and comments by user in course."""
+        raise NotImplementedError
+
+    @staticmethod
+    def get_deleted_contents(
+        course_id: str,
+        author_id: Optional[str] = None,
+        page: int = 1,
+        per_page: int = 20,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Get a page of soft-deleted threads and comments, and their total number."""
         raise NotImplementedError

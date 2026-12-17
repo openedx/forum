@@ -131,6 +131,12 @@ def handle_comment_thread_and_comment(
     """
     document_id = instance.id
     search_backend = get_document_search_backend()
+
+    if instance.is_deleted:
+        # Soft-deleted content was removed from the index when it was deleted.
+        # Don't let a later update, such as user retirement, add it back.
+        return
+
     doc = instance.doc_to_hash()
 
     if created:

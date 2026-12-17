@@ -852,3 +852,34 @@ def test_unicode_data(api_client: APIClient, patched_get_backend: Any) -> None:
     assert response.status_code == 200
     json = response.json()["collection"]
     assert len(json) == 1, f"Expected 1 result, but got {len(json)}"
+
+
+def test_search_returns_only_threads_from_the_requested_course(
+    api_client: APIClient, patched_get_backend: Any
+) -> None:
+    """
+    Threads from another course are dropped even when the search index returns them,
+    and the total counts only the threads that are returned.
+    """
+    backend = patched_get_backend()
+    user_id = backend.find_or_create_user("1", username="user1")
+    course_id = "course-v1:Arbisoft+SE002+2024_S2"
+    thread_ids = {}
+    for course in (course_id, "course-v1:Arbisoft+SE003+2024_S2"):
+        thread_ids[course] = backend.create_thread(
+            {
+                "title": "Circuits",
+                "body": "resistors in series",
+                "course_id": course,
+                "author_id": user_id,
+                "commentable_id": "course",
+            }
+        )
+
+    params = {"course_id": course_id, "text": "resistors"}
+    response = get_search_response(api_client, params, list(thread_ids.values()))
+
+    assert response.status_code == 200
+    result = response.json()
+    assert [thread["id"] for thread in result["collection"]] == [thread_ids[course_id]]
+    assert result["total_results"] == 1

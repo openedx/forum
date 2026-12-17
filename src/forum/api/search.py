@@ -124,6 +124,8 @@ def search_threads(
 
     if data:
         data["corrected_text"] = corrected_text
-        data["total_results"] = len(thread_ids)
+        # Count what the database query kept after the course, group and other
+        # filters, rather than the search index's raw hits.
+        data["total_results"] = data["thread_count"]
 
     return data

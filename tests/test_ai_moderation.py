@@ -535,6 +535,7 @@ class TestDeleteContentMethod:  # pylint: disable=redefined-outer-name,protected
             mock_delete_thread.assert_called_once_with(
                 "thread123",
                 course_id="course-v1:edX+DemoX+Demo",
+                deleted_by=str(ai_service.ai_moderation_user_id),
             )
 
     def test_delete_comment_calls_api_correctly(
@@ -549,6 +550,7 @@ class TestDeleteContentMethod:  # pylint: disable=redefined-outer-name,protected
             mock_delete_comment.assert_called_once_with(
                 "comment456",
                 course_id="course-v1:edX+DemoX+Demo",
+                deleted_by=str(ai_service.ai_moderation_user_id),
             )
 
     def test_unknown_content_type_deletes_nothing(

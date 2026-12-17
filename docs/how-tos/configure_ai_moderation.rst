@@ -97,7 +97,8 @@ Two course waffle flags, both off by default:
     Classify new threads and comments, and flag what comes back spam.
 
 ``discussions.enable_ai_auto_delete_spam``
-    Also delete what was flagged. Has no effect on its own.
+    Also delete what was flagged. Has no effect on its own. Deletion is permanent
+    unless you also :doc:`enable soft delete <enable_soft_delete>`.
 
 Enable them site-wide in Django admin under ``waffle/flag``, or per course with
 a "Waffle flag course override" at

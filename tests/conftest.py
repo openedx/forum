@@ -3,7 +3,7 @@ Init file for tests.
 """
 
 from typing import Any, Generator
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import mongomock
 import pytest
@@ -17,7 +17,6 @@ from test_utils.mock_es_backend import (
     MockElasticsearchIndexBackend,
     MockElasticsearchDocumentBackend,
 )
-
 
 # Kept clear of MySQLBackend.generate_id()'s 1..1_000_000 range so the service
 # account can never collide with a user a test invents.
@@ -61,6 +60,20 @@ def mock_elasticsearch_index_backend() -> Generator[Any, Any, Any]:
         MockElasticsearchIndexBackend,
     ):
         yield
+
+
+@pytest.fixture(name="soft_delete_flag", autouse=True)
+def fixture_soft_delete_flag() -> Generator[Mock, None, None]:
+    """
+    Set whether soft delete is enabled. Disabled by default, like the waffle flag.
+    """
+    flag = Mock(return_value=False)
+    with (
+        patch("forum.api.threads.is_soft_delete_enabled", flag),
+        patch("forum.api.comments.is_soft_delete_enabled", flag),
+        patch("forum.api.users.is_soft_delete_enabled", flag),
+    ):
+        yield flag
 
 
 @pytest.fixture

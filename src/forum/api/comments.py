@@ -13,7 +13,7 @@ from forum.ai_moderation.service import moderate_and_flag_spam
 from forum.backend import get_backend
 from forum.backends.mysql.api import MySQLBackend
 from forum.serializers.comment import CommentSerializer
-from forum.utils import ForumV2RequestError
+from forum.utils import ForumV2RequestError, is_soft_delete_enabled
 
 log = logging.getLogger(__name__)
 
@@ -57,13 +57,16 @@ def prepare_comment_api_response(
 
 
 def get_parent_comment(
-    comment_id: str, course_id: Optional[str] = None
+    comment_id: str, course_id: Optional[str] = None, show_deleted: bool = False
 ) -> dict[str, Any]:
     """
     Get a parent comment.
 
     Parameters:
         comment_id: The ID of the comment.
+        course_id: The ID of the course the comment is in.
+        show_deleted: Whether to return a soft-deleted comment. The caller must check
+            that the requester is allowed to see it.
     Body:
         Empty.
     Response:
@@ -71,7 +74,9 @@ def get_parent_comment(
     """
     backend = get_backend(course_id)()
     try:
-        comment = backend.validate_object("Comment", comment_id)
+        comment = backend.validate_object(
+            "Comment", comment_id, include_deleted=show_deleted
+        )
     except ObjectDoesNotExist as exc:
         log.error("Forumv2RequestError for get parent comment request.")
         raise ForumV2RequestError(
@@ -135,8 +140,8 @@ def create_child_comment(
     try:
         moderate_and_flag_spam(body, comment, course_id, backend)
         # Get the updated comment after AI moderation; fall back to the
-        # pre-deletion snapshot if spam auto-delete removed it.
-        comment = backend.get_comment(comment_id) or comment
+        # pre-deletion snapshot if spam auto-delete removed it permanently.
+        comment = backend.get_comment(comment_id, include_deleted=True) or comment
     except Exception as e:  # pylint: disable=broad-except
         log.error(f"AI moderation failed for child comment {comment_id}: {e}")
 
@@ -222,12 +227,19 @@ def update_comment(
         raise error
 
 
-def delete_comment(comment_id: str, course_id: Optional[str] = None) -> dict[str, Any]:
+def delete_comment(
+    comment_id: str, course_id: Optional[str] = None, deleted_by: Optional[str] = None
+) -> dict[str, Any]:
     """
     Delete a comment.
 
+    The comment and the replies to it are hidden, and can be restored, if soft delete is
+    enabled in the course. Otherwise they are removed permanently.
+
     Parameters:
         comment_id: The ID of the comment to be deleted.
+        course_id: The ID of the course the comment is in.
+        deleted_by: The ID of the user who is deleting the comment.
     Body:
         Empty.
     Response:
@@ -246,9 +258,12 @@ def delete_comment(comment_id: str, course_id: Optional[str] = None) -> dict[str
         backend,
         exclude_fields=["endorsement", "sk"],
     )
-    backend.delete_comment(comment_id)
     author_id = comment["author_id"]
     comment_course_id = comment["course_id"]
+    if is_soft_delete_enabled(comment_course_id):
+        backend.soft_delete_comment(comment_id, deleted_by)
+    else:
+        backend.delete_comment(comment_id)
     parent_comment_id = data["parent_id"]
     if parent_comment_id:
         backend.update_stats_for_course(author_id, comment_course_id, replies=-1)
@@ -307,8 +322,8 @@ def create_parent_comment(
     try:
         moderate_and_flag_spam(body, comment, course_id, backend)
         # Get the updated comment after AI moderation; fall back to the
-        # pre-deletion snapshot if spam auto-delete removed it.
-        comment = backend.get_comment(comment_id) or comment
+        # pre-deletion snapshot if spam auto-delete removed it permanently.
+        comment = backend.get_comment(comment_id, include_deleted=True) or comment
     except Exception as e:  # pylint: disable=broad-except
         log.error(f"AI moderation failed for parent comment {comment_id}: {e}")
 
@@ -359,6 +374,8 @@ def get_user_comments(
     query_params: dict[str, Any] = {
         "author_id": str(user_id),
         "course_id": course_id,
+        "is_deleted": False,
+        "comment_thread__is_deleted": False,
     }
 
     if flagged:

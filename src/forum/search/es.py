@@ -489,7 +489,7 @@ class ElasticsearchIndexBackend(
         Yields:
             Iterator[tuple[int, Any]]: Number of successful imports and any errors.
         """
-        queryset = model.objects.all()
+        queryset = model.objects.filter(is_deleted=False)
         if query:
             queryset = queryset.filter(**query)
 

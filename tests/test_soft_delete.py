@@ -2,6 +2,7 @@
 Tests for soft deleting and restoring discussion content.
 """
 
+from importlib.util import find_spec, module_from_spec
 from typing import Any, Callable
 from unittest.mock import Mock, patch
 
@@ -18,6 +19,7 @@ from forum.backends.mysql.models import (
     Subscription,
 )
 from forum.search.es import ElasticsearchIndexBackend
+from forum.search.meilisearch import MeilisearchIndexBackend
 from forum.utils import ForumV2RequestError, is_soft_delete_enabled
 
 pytestmark = pytest.mark.django_db
@@ -382,6 +384,24 @@ class TestSearchIndex:
             )
         assert [action["_id"] for action in bulk.call_args.args[1]] == [kept_id]
 
+    def test_rebuild_meilisearch(self) -> None:
+        """Deleted content is not added to the Meilisearch indices either."""
+        kept_id, deleted_id = make_thread(), make_thread()
+        make_response(deleted_id)
+        api.delete_thread(deleted_id, COURSE_ID)
+        index = Mock()
+        with (
+            patch.object(MeilisearchIndexBackend, "initialize_indices"),
+            patch.object(MeilisearchIndexBackend, "get_index", return_value=index),
+        ):
+            MeilisearchIndexBackend().rebuild_indices()
+        documents = [
+            document
+            for call in index.add_documents.call_args_list
+            for document in call.args[0]
+        ]
+        assert [document["id"] for document in documents] == [kept_id]
+
 
 class TestRestore:
     """Tests for restoring soft-deleted content."""
@@ -571,6 +591,30 @@ class TestGetDeletedContents:
 
 class TestToggle:
     """Tests for checking the waffle flag."""
+
+    def test_waffle_flag(self) -> None:
+        """The waffle flag is a course flag, so courses can override it."""
+        waffle_utils = Mock()
+        modules = {
+            "openedx": Mock(),
+            "openedx.core": Mock(),
+            "openedx.core.djangoapps": Mock(),
+            "openedx.core.djangoapps.waffle_utils": waffle_utils,
+        }
+        spec = find_spec("forum.toggles")
+        assert spec and spec.loader
+        # Load a separate copy, to not affect how other tests import the module.
+        toggles = module_from_spec(spec)
+        with patch.dict("sys.modules", modules):
+            spec.loader.exec_module(toggles)
+
+        flag = waffle_utils.CourseWaffleFlag
+        assert "discussions.enable_soft_delete" in [
+            call.args[0] for call in flag.call_args_list
+        ]
+        result = toggles.is_soft_delete_enabled(COURSE_ID)
+        flag.return_value.is_enabled.assert_called_once_with(COURSE_ID)
+        assert result == flag.return_value.is_enabled.return_value
 
     def test_checks_flag_for_course(self) -> None:
         """The flag is checked for the course that the content is in."""

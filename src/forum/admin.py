@@ -57,11 +57,19 @@ class CommentThreadAdmin(admin.ModelAdmin):  # type: ignore
         "closed",
         "pinned",
         "is_spam",
+        "is_deleted",
         "created_at",
         "updated_at",
     )
     search_fields = ("title", "body", "author__username", "course_id")
-    list_filter = ("thread_type", "context", "closed", "pinned", "is_spam")
+    list_filter = (
+        "thread_type",
+        "context",
+        "closed",
+        "pinned",
+        "is_spam",
+        "is_deleted",
+    )
 
 
 @admin.register(Comment)
@@ -77,9 +85,10 @@ class CommentAdmin(admin.ModelAdmin):  # type: ignore
         "endorsed",
         "anonymous",
         "is_spam",
+        "is_deleted",
     )
     search_fields = ("body", "author__username", "comment_thread__title")
-    list_filter = ("endorsed", "anonymous", "is_spam")
+    list_filter = ("endorsed", "anonymous", "is_spam", "is_deleted")
 
 
 @admin.register(EditHistory)

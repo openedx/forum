@@ -13,7 +13,12 @@ from forum.api.users import mark_thread_as_read
 from forum.backend import get_backend
 from forum.backends.mysql.api import MySQLBackend
 from forum.serializers.thread import ThreadSerializer
-from forum.utils import ForumV2RequestError, get_int_value_from_collection, str_to_bool
+from forum.utils import (
+    ForumV2RequestError,
+    get_int_value_from_collection,
+    is_soft_delete_enabled,
+    str_to_bool,
+)
 
 log = logging.getLogger(__name__)
 
@@ -97,11 +102,12 @@ def prepare_thread_api_response(
                     "mark_as_read",
                     "reverse_order",
                     "merge_question_type_responses",
+                    "show_deleted",
                 ]
                 for param in params:
                     if value := data_or_params.get(param):
                         context[param] = str_to_bool(value)
-                if user_id and backend.get_user(user_id):
+                if user_id and not thread["is_deleted"] and backend.get_user(user_id):
                     mark_thread_as_read(user_id, thread["_id"], course_id=course_id)
 
     serializer = ThreadSerializer(
@@ -134,12 +140,17 @@ def get_thread(
         mark_as_read: Whether to mark the thread as read.
         reverse_order: Whether to reverse the order of responses.
         merge_question_type_responses: Whether to merge question type responses.
+        show_deleted: Whether to return soft-deleted content. The caller must check that
+            the requester is allowed to see it.
     Response:
         The details of the thread for the given thread_id.
     """
     backend = get_backend(course_id)()
+    show_deleted = str_to_bool((params or {}).get("show_deleted", False))
     try:
-        thread = backend.validate_object("CommentThread", thread_id)
+        thread = backend.validate_object(
+            "CommentThread", thread_id, include_deleted=show_deleted
+        )
     except ObjectDoesNotExist as exc:
         log.error("Forumv2RequestError for get thread request.")
         raise ForumV2RequestError(
@@ -160,12 +171,19 @@ def get_thread(
         raise ForumV2RequestError("Failed to prepare thread API response") from error
 
 
-def delete_thread(thread_id: str, course_id: Optional[str] = None) -> dict[str, Any]:
+def delete_thread(
+    thread_id: str, course_id: Optional[str] = None, deleted_by: Optional[str] = None
+) -> dict[str, Any]:
     """
     Delete the thread for the given thread_id.
 
+    The thread and its comments are hidden, and can be restored, if soft delete is
+    enabled in the course. Otherwise they are removed permanently.
+
     Parameters:
         thread_id: The ID of the thread to be deleted.
+        course_id: The ID of the course the thread is in.
+        deleted_by: The ID of the user who is deleting the thread.
     Response:
         The details of the thread that is deleted.
     """
@@ -178,8 +196,10 @@ def delete_thread(thread_id: str, course_id: Optional[str] = None) -> dict[str, 
             f"Thread does not exist with Id: {thread_id}"
         ) from exc
 
-    backend.delete_comments_of_a_thread(thread_id)
-    thread = backend.validate_object("CommentThread", thread_id)
+    soft_delete = is_soft_delete_enabled(thread["course_id"])
+    if not soft_delete:
+        backend.delete_comments_of_a_thread(thread_id)
+        thread = backend.validate_object("CommentThread", thread_id)
 
     try:
         serialized_data = prepare_thread_api_response(thread, backend)
@@ -187,8 +207,13 @@ def delete_thread(thread_id: str, course_id: Optional[str] = None) -> dict[str, 
         log.error(f"Validation error in get_thread: {error}")
         raise ForumV2RequestError("Failed to prepare thread API response") from error
 
-    backend.delete_subscriptions_of_a_thread(thread_id)
-    result = backend.delete_thread(thread_id)
+    if soft_delete:
+        # Keep the subscriptions, so that followers still follow the thread if it is restored.
+        backend.soft_delete_thread(thread_id, deleted_by)
+        result = 1
+    else:
+        backend.delete_subscriptions_of_a_thread(thread_id)
+        result = backend.delete_thread(thread_id)
     if result and not (thread["anonymous"] or thread["anonymous_to_peers"]):
         backend.update_stats_for_course(
             thread["author_id"], thread["course_id"], threads=-1
@@ -335,8 +360,8 @@ def create_thread(
         combined_content = f"{title}\n\n{body}"
         moderate_and_flag_spam(combined_content, thread, course_id, backend)
         # Get the updated thread after AI moderation; fall back to the
-        # pre-deletion snapshot if spam auto-delete removed it.
-        thread = backend.get_thread(thread_id) or thread
+        # pre-deletion snapshot if spam auto-delete removed it permanently.
+        thread = backend.get_thread(thread_id, include_deleted=True) or thread
     except Exception as e:  # pylint: disable=broad-except
         log.error(f"AI moderation failed for thread {thread_id}: {e}")
 

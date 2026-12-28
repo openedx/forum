@@ -89,6 +89,7 @@ class ThreadSerializer(ContentSerializer):
         self.merge_question_type_responses = self.context_data.pop(
             "merge_question_type_responses", False
         )
+        self.show_deleted = self.context_data.pop("show_deleted", False)
 
         # Customize fields based on context
         if not self.with_responses:
@@ -187,6 +188,17 @@ class ThreadSerializer(ContentSerializer):
             return self.backend.get_abuse_flagged_count([thread_key]).get(thread_key, 0)
         return 0
 
+    def _get_response_filters(self, obj: dict[str, Any]) -> dict[str, Any]:
+        """Return the filters that select the responses to show for the thread."""
+        filters: dict[str, Any] = {
+            "comment_thread_id": obj["_id"],
+            "depth": 0,
+            "parent_id": None,
+        }
+        if not self.show_deleted:
+            filters["is_deleted"] = False
+        return filters
+
     def get_children(self, obj: dict[str, Any]) -> Optional[Any]:
         """
         Retrieve the children (responses) for the thread if applicable.
@@ -200,9 +212,7 @@ class ThreadSerializer(ContentSerializer):
         if self.with_responses:
             sorting_order = -1 if self.context_data.get("reverse_order", True) else 1
             children = self.backend.get_comments(
-                comment_thread_id=obj["_id"],
-                depth=0,
-                parent_id=None,
+                **self._get_response_filters(obj),
                 sort=sorting_order,
                 resp_skip=obj["resp_skip"],
                 resp_limit=obj["resp_limit"],
@@ -214,6 +224,7 @@ class ThreadSerializer(ContentSerializer):
                 context={
                     "recursive": self.context_data.get("recursive", False),
                     "sort": sorting_order,
+                    "show_deleted": self.show_deleted,
                 },
                 exclude_fields=["sk"],
                 backend=self.backend,
@@ -234,11 +245,7 @@ class ThreadSerializer(ContentSerializer):
             int: The total number of responses, defaulting to 0 if not included.
         """
         if self.with_responses:
-            return self.backend.get_comments_count(
-                comment_thread_id=obj["_id"],
-                depth=0,
-                parent_id=None,
-            )
+            return self.backend.get_comments_count(**self._get_response_filters(obj))
         return 0
 
     def to_representation(self, instance: dict[str, Any]) -> dict[str, Any]:

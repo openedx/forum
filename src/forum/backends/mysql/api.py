@@ -3,14 +3,16 @@
 import math
 import random
 from datetime import timedelta
-from typing import Any, Optional, Union
+from typing import Any, Iterable, Optional, Union
 
 from django.contrib.auth.models import User  # pylint: disable=E5142
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import (
     Case,
+    CharField,
     Count,
     Exists,
     F,
@@ -18,11 +20,13 @@ from django.db.models import (
     Max,
     OuterRef,
     Q,
+    QuerySet,
     Subquery,
     Sum,
+    Value,
     When,
 )
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
@@ -43,6 +47,7 @@ from forum.backends.mysql.models import (
     UserVote,
 )
 from forum.constants import RETIRED_BODY, RETIRED_TITLE
+from forum.search import get_document_search_backend
 from forum.utils import get_group_ids_from_params
 
 
@@ -426,7 +431,7 @@ class MySQLBackend(AbstractBackend):
 
         # Get all comments for these threads
         comment_ids = Comment.objects.filter(
-            comment_thread__pk__in=thread_ids
+            comment_thread__pk__in=thread_ids, is_deleted=False
         ).values_list("pk", flat=True)
 
         if not comment_ids:
@@ -514,7 +519,9 @@ class MySQLBackend(AbstractBackend):
             # Count unread comments for this thread
             unread_comment_count = (
                 Comment.objects.filter(
-                    comment_thread_id=thread_id, created_at__gte=read_date.timestamp
+                    comment_thread_id=thread_id,
+                    created_at__gte=read_date.timestamp,
+                    is_deleted=False,
                 )
                 .exclude(author__pk=user_id)
                 .count()
@@ -567,7 +574,9 @@ class MySQLBackend(AbstractBackend):
         """
         # Optimize: Use values_list to avoid loading full objects
         endorsed_thread_ids = (
-            Comment.objects.filter(comment_thread__pk__in=thread_ids, endorsed=True)
+            Comment.objects.filter(
+                comment_thread__pk__in=thread_ids, endorsed=True, is_deleted=False
+            )
             .values_list("comment_thread_id", flat=True)
             .distinct()
         )
@@ -697,7 +706,7 @@ class MySQLBackend(AbstractBackend):
                 raise ValueError("User does not exist") from exc
         # Base query
         base_query = CommentThread.objects.filter(
-            pk__in=mysql_comment_thread_ids, context=context
+            pk__in=mysql_comment_thread_ids, context=context, is_deleted=False
         )
 
         # Group filtering
@@ -726,7 +735,7 @@ class MySQLBackend(AbstractBackend):
             )
 
             flagged_comments = (
-                Comment.objects.filter(course_id=course_id)
+                Comment.objects.filter(course_id=course_id, is_deleted=False)
                 .annotate(has_abuse_flaggers=Exists(comment_abuse_flaggers))
                 .filter(has_abuse_flaggers=True)
                 .values_list("comment_thread_id", flat=True)
@@ -756,6 +765,7 @@ class MySQLBackend(AbstractBackend):
                 course_id=course_id,
                 parent__isnull=True,
                 endorsed=True,
+                is_deleted=False,
             ).values_list("comment_thread_id", flat=True)
             base_query = base_query.filter(
                 thread_type="question",
@@ -763,9 +773,9 @@ class MySQLBackend(AbstractBackend):
 
         # Unresponded threads filtering
         if filter_unresponded:
-            base_query = base_query.annotate(num_comments=Count("comment")).filter(
-                num_comments=0
-            )
+            base_query = base_query.annotate(
+                num_comments=Count("comment", filter=Q(comment__is_deleted=False))
+            ).filter(num_comments=0)
         # filter by topics: if commentable_ids are provided, commentable_id is basically topic id
         # For moderators: show all topics (no filtering by commentable_ids)
         # For learners: apply commentable_ids filtering (cohorted topics shown as archived)
@@ -775,7 +785,9 @@ class MySQLBackend(AbstractBackend):
             )
         # Annotate comments count
         base_query = base_query.annotate(
-            comments_count=Count("comment", distinct=True),
+            comments_count=Count(
+                "comment", filter=Q(comment__is_deleted=False), distinct=True
+            ),
         )
 
         sort_criteria = cls.get_sort_criteria(sort_key)
@@ -974,13 +986,14 @@ class MySQLBackend(AbstractBackend):
         return user.username
 
     @staticmethod
-    def validate_object(model: str, obj_id: str) -> Any:
+    def validate_object(model: str, obj_id: str, include_deleted: bool = False) -> Any:
         """
         Validates the object if it exists or not.
 
         Parameters:
             model: The model for which to validate the id.
             id: The ID of the object to validate in the model.
+            include_deleted: Whether soft-deleted objects count as existing.
         Response:
             raise exception if object does not exists.
             return object
@@ -994,6 +1007,9 @@ class MySQLBackend(AbstractBackend):
             instance = modelss[model].objects.get(pk=int(obj_id))
         except ObjectDoesNotExist as exc:
             raise ObjectDoesNotExist from exc
+
+        if instance.is_deleted and not include_deleted:
+            raise ObjectDoesNotExist
 
         return instance.to_dict()
 
@@ -1237,12 +1253,14 @@ class MySQLBackend(AbstractBackend):
                 course_id=params["course_id"],
                 anonymous=False,
                 anonymous_to_peers=False,
+                is_deleted=False,
             )
             comments = Comment.objects.filter(
                 author=user,
                 course_id=params["course_id"],
                 anonymous=False,
                 anonymous_to_peers=False,
+                is_deleted=False,
             )
             comment_ids = list(comments.values_list("pk", flat=True))
             if params.get("group_ids"):
@@ -1400,18 +1418,22 @@ class MySQLBackend(AbstractBackend):
     def build_course_stats(cls, author_id: str, course_id: str) -> None:
         """Build course stats."""
         author = User.objects.get(pk=author_id)
-        threads = CommentThread.objects.filter(
+        all_threads = CommentThread.objects.filter(
             author=author,
             course_id=course_id,
             anonymous_to_peers=False,
             anonymous=False,
         )
-        comments = Comment.objects.filter(
+        all_comments = Comment.objects.filter(
             author=author,
             course_id=course_id,
             anonymous_to_peers=False,
             anonymous=False,
         )
+        # Soft-deleted content only counts towards the deleted_* stats.
+        threads = all_threads.filter(is_deleted=False)
+        comments = all_comments.filter(is_deleted=False)
+        deleted_comments = all_comments.filter(is_deleted=True)
 
         responses = comments.filter(parent__isnull=True)
         replies = comments.filter(parent__isnull=False)
@@ -1473,6 +1495,9 @@ class MySQLBackend(AbstractBackend):
         stats.threads = threads.count()
         stats.responses = responses.count()
         stats.replies = replies.count()
+        stats.deleted_threads = all_threads.filter(is_deleted=True).count()
+        stats.deleted_responses = deleted_comments.filter(parent__isnull=True).count()
+        stats.deleted_replies = deleted_comments.filter(parent__isnull=False).count()
         stats.active_flags = active_flags
         stats.inactive_flags = inactive_flags
         stats.last_activity_at = updated_at
@@ -1543,11 +1568,15 @@ class MySQLBackend(AbstractBackend):
         return forum_user.user.pk
 
     @staticmethod
-    def get_comment(comment_id: str) -> dict[str, Any] | None:
-        """Return comment from comment_id."""
+    def get_comment(
+        comment_id: str, include_deleted: bool = False
+    ) -> dict[str, Any] | None:
+        """Return comment from comment_id, unless it is soft deleted."""
         try:
             comment = Comment.objects.get(pk=comment_id)
         except Comment.DoesNotExist:
+            return None
+        if comment.is_deleted and not include_deleted:
             return None
         return comment.to_dict()
 
@@ -1630,7 +1659,7 @@ class MySQLBackend(AbstractBackend):
     def get_commentables_counts_based_on_type(course_id: str) -> dict[str, Any]:
         """Return commentables counts in a course based on thread's type."""
         result = (
-            CommentThread.objects.filter(course_id=course_id)
+            CommentThread.objects.filter(course_id=course_id, is_deleted=False)
             .values("commentable_id")
             .annotate(
                 discussion_count=Count(
@@ -1812,11 +1841,15 @@ class MySQLBackend(AbstractBackend):
             return None
 
     @staticmethod
-    def get_thread(thread_id: str) -> dict[str, Any] | None:
-        """Return thread from thread_id."""
+    def get_thread(
+        thread_id: str, include_deleted: bool = False
+    ) -> dict[str, Any] | None:
+        """Return thread from thread_id, unless it is soft deleted."""
         try:
             thread = CommentThread.objects.get(pk=thread_id)
         except CommentThread.DoesNotExist:
+            return None
+        if thread.is_deleted and not include_deleted:
             return None
         return thread.to_dict()
 
@@ -2205,6 +2238,8 @@ class MySQLBackend(AbstractBackend):
             }
         elif sort_by == "recency":
             return {"course_stats__last_activity_at": -1, "username": -1}
+        elif sort_by == "deleted":
+            return {"deleted_count": -1, "username": -1}
         else:
             return {
                 "course_stats__threads": -1,
@@ -2219,12 +2254,18 @@ class MySQLBackend(AbstractBackend):
     ) -> dict[str, Any]:
         """Get paginated user stats."""
 
-        users = (
-            User.objects.filter(
-                Q(course_stats__course_id=course_id)
-                & Q(course_stats__course_id__isnull=False)
+        course_users = User.objects.filter(
+            Q(course_stats__course_id=course_id)
+            & Q(course_stats__course_id__isnull=False)
+        )
+        if "deleted_count" in sort_criterion:
+            course_users = course_users.annotate(
+                deleted_count=F("course_stats__deleted_threads")
+                + F("course_stats__deleted_responses")
+                + F("course_stats__deleted_replies")
             )
-            .select_related("forum")
+        users = (
+            course_users.select_related("forum")
             .prefetch_related("course_stats", "read_states__last_read_times")
             .order_by(
                 *[f"-{key}" for key, value in sort_criterion.items() if value == -1],
@@ -2331,28 +2372,296 @@ class MySQLBackend(AbstractBackend):
         return contents
 
     @staticmethod
-    def get_user_post_counts(user_id: str, course_id: str) -> dict[str, int]:
-        """Return thread_count and comment_count for user in course."""
-        thread_count = CommentThread.objects.filter(
-            author_id=user_id, course_id=course_id
-        ).count()
-        comment_count = Comment.objects.filter(
-            author_id=user_id, course_id=course_id
-        ).count()
-        return {"thread_count": thread_count, "comment_count": comment_count}
+    def get_user_post_counts(
+        user_id: str, course_id: str, is_deleted: bool = False
+    ) -> dict[str, int]:
+        """
+        Return thread_count and comment_count for user in course.
+
+        Args:
+            user_id: ID of the author
+            course_id: ID of the course
+            is_deleted: Count soft-deleted content instead of active content
+        """
+        filters = {
+            "author_id": user_id,
+            "course_id": course_id,
+            "is_deleted": is_deleted,
+        }
+        return {
+            "thread_count": CommentThread.objects.filter(**filters).count(),
+            "comment_count": Comment.objects.filter(**filters).count(),
+        }
 
     @staticmethod
     def delete_user_posts(user_id: str, course_id: str) -> dict[str, int]:
-        """Delete all threads and comments by user in course. Returns counts before deletion."""
-        thread_count = CommentThread.objects.filter(
-            author_id=user_id, course_id=course_id
-        ).count()
-        comment_count = Comment.objects.filter(
-            author_id=user_id, course_id=course_id
-        ).count()
+        """
+        Permanently delete all threads and comments by user in course.
+
+        Returns the counts of the active content before deletion.
+        """
+        counts = MySQLBackend.get_user_post_counts(user_id, course_id)
         Comment.objects.filter(author_id=user_id, course_id=course_id).delete()
         CommentThread.objects.filter(author_id=user_id, course_id=course_id).delete()
-        return {"thread_count": thread_count, "comment_count": comment_count}
+        return counts
+
+    # Soft delete methods
+    @staticmethod
+    def _remove_from_search_index(
+        model: type[Union[CommentThread, Comment]], content_ids: Iterable[int]
+    ) -> None:
+        """Remove content from the search index. Bulk updates don't send signals."""
+        search_backend = get_document_search_backend()
+        for content_id in content_ids:
+            search_backend.delete_document(model.index_name, content_id)
+
+    @staticmethod
+    def _add_to_search_index(content: Union[CommentThread, Comment]) -> None:
+        """Add restored content back to the search index."""
+        get_document_search_backend().index_document(
+            content.index_name, content.pk, content.doc_to_hash()
+        )
+
+    @staticmethod
+    def _sync_child_counts(parent_ids: Iterable[int]) -> None:
+        """Set child_count of the given responses to their number of active replies."""
+        for parent_id in parent_ids:
+            Comment.objects.filter(pk=parent_id).update(
+                child_count=Comment.objects.filter(
+                    parent_id=parent_id, is_deleted=False
+                ).count()
+            )
+
+    @classmethod
+    def _soft_delete_comments(
+        cls, comments: QuerySet[Comment], deleted_by: Optional[str]
+    ) -> None:
+        """
+        Soft delete the active comments in the queryset, and their active replies.
+
+        The stats of every affected author are updated, because deleting a thread or
+        a response also hides content written by other users.
+        """
+        comment_ids = set(
+            comments.filter(is_deleted=False).values_list("pk", flat=True)
+        )
+        comment_ids |= set(
+            Comment.objects.filter(
+                parent_id__in=comment_ids, is_deleted=False
+            ).values_list("pk", flat=True)
+        )
+        if not comment_ids:
+            return
+
+        affected = Comment.objects.filter(pk__in=comment_ids)
+        parent_ids = set(
+            affected.filter(parent__isnull=False).values_list("parent_id", flat=True)
+        )
+        stat_changes = cls._get_comment_stats_by_author(affected)
+
+        affected.update(
+            is_deleted=True, deleted_at=timezone.now(), deleted_by_id=deleted_by
+        )
+        cls._sync_child_counts(parent_ids)
+        for change in stat_changes:
+            CourseStat.objects.filter(
+                user_id=change["author_id"], course_id=change["course_id"]
+            ).update(
+                # The stored stats can be out of date, so don't let them become negative.
+                responses=Greatest(F("responses") - change["responses"], 0),
+                replies=Greatest(F("replies") - change["replies"], 0),
+                active_flags=Greatest(F("active_flags") - change["active"], 0),
+                inactive_flags=Greatest(F("inactive_flags") - change["inactive"], 0),
+                deleted_responses=F("deleted_responses") + change["responses"],
+                deleted_replies=F("deleted_replies") + change["replies"],
+            )
+        cls._remove_from_search_index(Comment, comment_ids)
+
+    @staticmethod
+    def _get_comment_stats_by_author(
+        comments: QuerySet[Comment],
+    ) -> list[dict[str, Any]]:
+        """Return how much the comments contribute to the stats of each author."""
+        flags = {
+            "content_type": ContentType.objects.get_for_model(Comment),
+            "content_object_id": OuterRef("pk"),
+        }
+        return list(
+            comments.filter(anonymous=False, anonymous_to_peers=False)
+            .annotate(
+                is_flagged=Exists(AbuseFlagger.objects.filter(**flags)),
+                was_flagged=Exists(HistoricalAbuseFlagger.objects.filter(**flags)),
+            )
+            .values("author_id", "course_id")
+            .annotate(
+                responses=Count("pk", filter=Q(parent__isnull=True)),
+                replies=Count("pk", filter=Q(parent__isnull=False)),
+                active=Count("pk", filter=Q(is_flagged=True)),
+                inactive=Count("pk", filter=Q(was_flagged=True)),
+            )
+            .order_by()
+        )
+
+    @classmethod
+    def soft_delete_comment(
+        cls, comment_id: str, deleted_by: Optional[str] = None
+    ) -> None:
+        """Hide a comment, and the replies to it, without removing them."""
+        with transaction.atomic():
+            cls._soft_delete_comments(Comment.objects.filter(pk=comment_id), deleted_by)
+
+    @classmethod
+    def soft_delete_thread(
+        cls, thread_id: str, deleted_by: Optional[str] = None
+    ) -> None:
+        """Hide a thread, and all the comments in it, without removing them."""
+        with transaction.atomic():
+            cls._soft_delete_comments(
+                Comment.objects.filter(comment_thread_id=thread_id), deleted_by
+            )
+            CommentThread.objects.filter(pk=thread_id, is_deleted=False).update(
+                is_deleted=True, deleted_at=timezone.now(), deleted_by_id=deleted_by
+            )
+        cls._remove_from_search_index(CommentThread, [int(thread_id)])
+
+    @classmethod
+    def soft_delete_user_posts(
+        cls, user_id: str, course_id: str, deleted_by: Optional[str] = None
+    ) -> dict[str, int]:
+        """
+        Soft delete all threads and comments by user in course.
+
+        As with a permanent delete, this includes other users' comments in the user's
+        threads and replies to the user's responses. Returns the counts of the user's
+        content before deletion.
+        """
+        counts = cls.get_user_post_counts(user_id, course_id)
+        for thread_id in CommentThread.objects.filter(
+            author_id=user_id, course_id=course_id, is_deleted=False
+        ).values_list("pk", flat=True):
+            cls.soft_delete_thread(str(thread_id), deleted_by)
+        with transaction.atomic():
+            cls._soft_delete_comments(
+                Comment.objects.filter(author_id=user_id, course_id=course_id),
+                deleted_by,
+            )
+        cls.build_course_stats(user_id, course_id)
+        return counts
+
+    @staticmethod
+    def _restore_content(content: Union[CommentThread, Comment]) -> None:
+        """Make soft-deleted content active again. A moderator reviewed it, so it isn't spam."""
+        restored = {
+            "is_deleted": False,
+            "deleted_at": None,
+            "deleted_by": None,
+            "is_spam": False,
+        }
+        # Use update() to leave updated_at unchanged: restoring is not an edit.
+        type(content).objects.filter(pk=content.pk).update(**restored)
+        content.refresh_from_db()
+        MySQLBackend._add_to_search_index(content)
+
+    @classmethod
+    def restore_thread(cls, thread_id: str) -> bool:
+        """
+        Restore a soft-deleted thread. Its comments have to be restored separately.
+
+        Returns False if there is no soft-deleted thread with this ID.
+        """
+        thread = CommentThread.objects.filter(pk=thread_id, is_deleted=True).first()
+        if not thread:
+            return False
+        cls._restore_content(thread)
+        cls.build_course_stats(str(thread.author.pk), thread.course_id)
+        return True
+
+    @classmethod
+    def restore_comment(cls, comment_id: str) -> bool:
+        """
+        Restore a soft-deleted comment. Replies to it have to be restored separately.
+
+        Returns False if there is no soft-deleted comment with this ID.
+        """
+        comment = Comment.objects.filter(pk=comment_id, is_deleted=True).first()
+        if not comment:
+            return False
+        cls._restore_content(comment)
+        cls._sync_child_counts([(comment.parent or comment).pk])
+        cls.build_course_stats(str(comment.author.pk), comment.course_id)
+        return True
+
+    @classmethod
+    def restore_user_posts(cls, user_id: str, course_id: str) -> dict[str, int]:
+        """
+        Restore all soft-deleted threads and comments by user in course.
+
+        Returns the counts of the content that was restored.
+        """
+        counts = cls.get_user_post_counts(user_id, course_id, is_deleted=True)
+        filters = {"author_id": user_id, "course_id": course_id, "is_deleted": True}
+        for thread in CommentThread.objects.filter(**filters):
+            cls._restore_content(thread)
+        response_ids = set()
+        for comment in Comment.objects.filter(**filters).select_related("parent"):
+            cls._restore_content(comment)
+            response_ids.add((comment.parent or comment).pk)
+        cls._sync_child_counts(response_ids)
+        cls.build_course_stats(user_id, course_id)
+        return counts
+
+    @staticmethod
+    def get_deleted_contents(
+        course_id: str,
+        author_id: Optional[str] = None,
+        page: int = 1,
+        per_page: int = 20,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """
+        Return a page of soft-deleted threads and comments, most recently deleted first.
+
+        Args:
+            course_id: ID of the course
+            author_id: Only return content by this user, except anonymous content
+            page: Page number, starting at 1
+            per_page: Number of items per page
+
+        Returns:
+            The items on the page, and the total number of soft-deleted items.
+        """
+        filters: dict[str, Any] = {"course_id": course_id, "is_deleted": True}
+        if author_id:
+            # Don't reveal who wrote anonymous content.
+            filters.update({"author_id": author_id, "anonymous": False})
+
+        models: dict[str, type[Union[CommentThread, Comment]]] = {
+            "CommentThread": CommentThread,
+            "Comment": Comment,
+        }
+        rows = [
+            model.objects.filter(**filters)
+            .annotate(model_name=Value(name, output_field=CharField()))
+            .values_list("model_name", "pk", "deleted_at")
+            .order_by()
+            for name, model in models.items()
+        ]
+        # Sort and paginate threads and comments together in the database.
+        merged = (
+            rows[0]
+            .union(rows[1], all=True)
+            .order_by("-deleted_at", "model_name", "-pk")
+        )
+        total = sum(row.count() for row in rows)
+        start = (page - 1) * per_page
+        end = start + per_page
+        keys = [(name, pk) for name, pk, _ in merged[start:end]]
+
+        contents: dict[tuple[str, int], dict[str, Any]] = {}
+        for name, model in models.items():
+            page_ids = [pk for key_name, pk in keys if key_name == name]
+            for content in model.objects.filter(pk__in=page_ids):
+                contents[(name, content.pk)] = content.to_dict()
+        return [contents[key] for key in keys if key in contents], total
 
     # AI Moderation Methods for MySQL
     @classmethod

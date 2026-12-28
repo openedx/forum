@@ -18,6 +18,12 @@ from .flags import (
 )
 from .pins import pin_thread, unpin_thread
 from .search import search_threads
+from .soft_delete import (
+    get_deleted_contents,
+    restore_comment,
+    restore_thread,
+    restore_user_posts,
+)
 from .subscriptions import (
     create_subscription,
     delete_subscription,
@@ -67,6 +73,7 @@ __all__ = [
     "get_commentables_stats",
     "get_course_id_by_comment",
     "get_course_id_by_thread",
+    "get_deleted_contents",
     "get_parent_comment",
     "get_thread",
     "get_thread_subscriptions",
@@ -79,6 +86,9 @@ __all__ = [
     "get_user_threads",
     "mark_thread_as_read",
     "pin_thread",
+    "restore_comment",
+    "restore_thread",
+    "restore_user_posts",
     "retire_user",
     "search_threads",
     "unpin_thread",

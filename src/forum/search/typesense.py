@@ -296,7 +296,8 @@ class TypesenseIndexBackend(BaseIndexSearchBackend):
             (Comment, document_from_comment),
         ]:
             paginator = Paginator(
-                model.objects.order_by("pk").all(), per_page=batch_size
+                model.objects.filter(is_deleted=False).order_by("pk"),
+                per_page=batch_size,
             )
             for page_number in paginator.page_range:
                 page = paginator.get_page(page_number)

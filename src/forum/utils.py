@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 
 import requests
 from django.conf import settings
@@ -10,6 +10,7 @@ from django.core.exceptions import ValidationError
 from django.dispatch import Signal
 from django.http import HttpRequest
 from django.utils import timezone
+from opaque_keys.edx.keys import CourseKey
 from requests.models import Response
 
 log = logging.getLogger(__name__)
@@ -262,3 +263,21 @@ def get_trunc_title(title: str) -> str:
 
 class ForumV2RequestError(Exception):
     pass
+
+
+def is_soft_delete_enabled(course_id: Optional[str]) -> bool:
+    """
+    Return whether deleted content is soft deleted, rather than removed, in the course.
+    """
+    try:
+        # pylint: disable=import-outside-toplevel
+        from forum import toggles
+    except ModuleNotFoundError as error:
+        # The toggles need the LMS. Re-raise anything else: guessing that soft delete
+        # is disabled would permanently delete content that should be recoverable.
+        if str(error.name).partition(".")[0] != "openedx":
+            raise
+        return False
+    if not course_id:
+        return False
+    return bool(toggles.is_soft_delete_enabled(CourseKey.from_string(course_id)))  # type: ignore[no-untyped-call]

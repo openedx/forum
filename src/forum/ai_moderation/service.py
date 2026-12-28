@@ -391,10 +391,18 @@ class AIModerationService:
         # Use API layer functions which handle all business logic
         # Exceptions propagate to caller for proper error handling
         if content_type == "CommentThread":
-            delete_thread(content_id, course_id=course_id)
+            delete_thread(
+                content_id,
+                course_id=course_id,
+                deleted_by=str(self.ai_moderation_user_id),
+            )
             log.info(f"AI Moderation Deleted CommentThread: {content_id}")
         elif content_type == "Comment":
-            delete_comment(content_id, course_id=course_id)
+            delete_comment(
+                content_id,
+                course_id=course_id,
+                deleted_by=str(self.ai_moderation_user_id),
+            )
             log.info(f"AI Moderation Deleted Comment: {content_id}")
 
 

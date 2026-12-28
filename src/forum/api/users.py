@@ -10,7 +10,7 @@ from forum.backend import get_backend
 from forum.constants import FORUM_DEFAULT_PAGE, FORUM_DEFAULT_PER_PAGE
 from forum.serializers.thread import ThreadSerializer
 from forum.serializers.users import UserSerializer
-from forum.utils import ForumV2RequestError
+from forum.utils import ForumV2RequestError, is_soft_delete_enabled
 
 log = logging.getLogger(__name__)
 
@@ -203,6 +203,7 @@ def get_user_active_threads(
             anonymous=False,
             anonymous_to_peers=False,
             course_id=course_id,
+            is_deleted=False,
         )
     )
 
@@ -365,19 +366,34 @@ def update_users_in_course(course_id: str) -> dict[str, int]:
     return {"user_count": len(updated_users)}
 
 
-def get_user_post_counts(user_id: str, course_id: str) -> dict[str, int]:
-    """Get count of threads and comments authored by user in course."""
+def get_user_post_counts(
+    user_id: str, course_id: str, is_deleted: bool = False
+) -> dict[str, int]:
+    """
+    Get count of threads and comments authored by user in course.
+
+    Counts the soft-deleted content, instead of the active content, if is_deleted is True.
+    """
     backend = get_backend(course_id)()
     user = backend.get_user(user_id)
     if not user:
         raise ForumV2RequestError(f"user not found with id: {user_id}")
-    return backend.get_user_post_counts(user_id, course_id)
+    return backend.get_user_post_counts(user_id, course_id, is_deleted)
 
 
-def delete_user_posts(user_id: str, course_id: str) -> dict[str, int]:
-    """Delete all threads and comments authored by user in course. Returns counts before deletion."""
+def delete_user_posts(
+    user_id: str, course_id: str, deleted_by: Optional[str] = None
+) -> dict[str, int]:
+    """
+    Delete all threads and comments authored by user in course. Returns counts before deletion.
+
+    The content is hidden, and can be restored, if soft delete is enabled in the course.
+    Otherwise it is removed permanently.
+    """
     backend = get_backend(course_id)()
     user = backend.get_user(user_id)
     if not user:
         raise ForumV2RequestError(f"user not found with id: {user_id}")
+    if is_soft_delete_enabled(course_id):
+        return backend.soft_delete_user_posts(user_id, course_id, deleted_by)
     return backend.delete_user_posts(user_id, course_id)
